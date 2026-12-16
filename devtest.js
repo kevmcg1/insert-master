@@ -310,12 +310,20 @@ function oIso(code) {
   const [, sh, , , , size, thick, rad, tail] = m; if (rad === 'M0' && sh !== 'R') return null;
   if (+size === 0 || thick === '00') return null;   // a zero size or thickness is not an insert
   const dims = [];
-  if (sh === 'R' && rad === 'M0') dims.push(['Diameter', `${(+size).toFixed(2)} mm`]);
-  else if (SZ[sh]) { const i = SZ[sh].indexOf(size); dims.push([sh === 'R' ? 'Diameter' : 'Size (I.C.)', i < 0 ? `Non-standard code ${size} (≈ ${+size} mm edge)` : `${IC[i].mm.toFixed(2)} mm · ${inchTbl(IC[i].inch)}`]); }
+  if (sh === 'R' && rad === 'M0') dims.push(['Diameter', `${((+size) / 25.4).toFixed(3)}" (${(+size).toFixed(2)} mm)`]);
+  else if (SZ[sh]) { const i = SZ[sh].indexOf(size); dims.push([sh === 'R' ? 'Diameter' : 'Size (I.C.)', i < 0 ? `Non-standard code ${size} (≈ ${+size} mm edge)` : `${inchTbl(IC[i].inch)} (${IC[i].mm.toFixed(2)} mm)`]); }
   else dims.push(['Size (Edge Length)', `≈ ${+size} mm cutting edge`]);
-  const t = TH.find((x) => x.iso === thick); dims.push(['Thickness', t ? `${t.mm.toFixed(2)} mm · ${inchTbl(t.inch)}` : `Unknown (${thick})`]);
+  const t = TH.find((x) => x.iso === thick); dims.push(['Thickness', t ? `${inchTbl(t.inch)} (${t.mm.toFixed(2)} mm)` : `Unknown (${thick})`]);
   const r = RAD.find((x) => x.iso === rad), rm = r ? r.mm : parseInt(rad, 10) / 10;
-  dims.push(['Nose Radius', rm === null ? 'None (round insert)' : rm === 0 ? 'Sharp (0.0 mm)' : `${rm.toFixed(1)} mm` + (r ? ` · ${inchTbl(r.inch)}` : '')]);
+  dims.push(['Nose Radius', rm === null ? 'None (round insert)' : rm === 0 ? 'Sharp (0.0 mm)' : (r ? `${inchTbl(r.inch)} (${rm.toFixed(1)} mm)` : `${rm.toFixed(1)} mm`)]);
+  return { iso: true, dims, zero: false, ...splitTailO(tail) };
+}
+const FA = { A: '45°', D: '60°', E: '75°', F: '85°', G: '87° (ANSI)', P: '90°', Z: 'Other' }, FC = { A: '3°', B: '5°', C: '7°', D: '15°', E: '20°', F: '25°', G: '30°', N: '0°', P: '11°', Z: 'Other' };
+function oMill(code) {   // a milling insert: two facet letters instead of a nose radius
+  const m = /^([A-Z])([A-Z])([A-Z])([A-Z])(\d{2})(\d{2}|T\d)([ADEFGPZ])([ABCDEFGNPZ])([A-Z]*)$/.exec(code); if (!m) return null;
+  const [, , , , , size, thick, fa, fc, tail] = m; if (+size === 0 || thick === '00') return null;
+  const t = TH.find((x) => x.iso === thick), mm = parseInt(size, 10);
+  const dims = [['Cutting Edge Length', `${(mm / 25.4).toFixed(3)}" (≈ ${mm} mm)`], ['Thickness', t ? `${inchTbl(t.inch)} (${t.mm.toFixed(2)} mm)` : `Unknown (${thick})`], ['Corner Facet', `${FA[fa]} facet angle · ${FC[fc]} facet clearance`]];
   return { iso: true, dims, zero: false, ...splitTailO(tail) };
 }
 function oAnsi(code) {
@@ -332,10 +340,10 @@ function oracle(raw0) {   // what the decoder should show for this text
   const raw = String(raw0).trim().toUpperCase(); if (raw === '') return { hidden: true };
   const segs = raw.split('-').map((x) => x.replace(/\s+/g, '')).filter(Boolean);
   let p = null, c = '', chip = '';
-  for (let k = 1; k <= segs.length && !p; k++) { c = segs.slice(0, k).join(''); p = oIso(c) || oAnsi(c); chip = segs.slice(k).join('-'); }
+  for (let k = 1; k <= segs.length && !p; k++) { c = segs.slice(0, k).join(''); p = oIso(c) || oAnsi(c) || oMill(c); chip = segs.slice(k).join('-'); }
   if (!p) return { invalid: true };
   const sh = D.shape[c[0]], rl = D.relief[c[1]], tl = D.tolerance[c[2]], ho = D.hole[c[3]];
-  const cards = [['Shape', sh ? `${sh.desc} (${sh.angle})` : `Unknown (${c[0]})`], ['Relief', rl ? `${rl.desc} — ${rl.note}` : `Unknown (${c[1]})`], ['Tolerance', tl ? `${tl.desc} · IC: ${tl.ic}` : `Unknown (${c[2]})`], ['Type', ho ? ho.desc : `Unknown (${c[3]})`], ...p.dims];
+  const cards = [['Shape', sh ? `${sh.desc} (${sh.angle})` : `Unknown (${c[0]})`], ['Relief', rl ? `${rl.desc} — ${rl.note}` : `Unknown (${c[1]})`], ['Tolerance', tl ? `${tl.desc} · IC: ${tl.ic} · thickness ${tl.th} · corner ${tl.m}` : `Unknown (${c[2]})`], ['Type', ho ? ho.desc : `Unknown (${c[3]})`], ...p.dims];
   if (p.edge) cards.push(['Edge Condition', D.edge[p.edge].desc]);
   if (p.hand) cards.push(['Cutting Hand', D.hand[p.hand].desc]);
   const suffix = [p.suffix, chip].filter(Boolean).join('-'); if (suffix) cards.push(['Chipbreaker / Suffix', `${suffix} (manufacturer-specific)`]);
@@ -347,9 +355,9 @@ function readDecoder() {
 }
 function sameVal(exp, got) {
   if (typeof exp === 'string') return exp === got;
-  const m = /^(.*) · ([\d.]+) mm$/.exec(got || ''); return !!m && m[1] === exp.pre && Math.abs(+m[2] - exp.mm) <= MM_TOL;
+  const m = /^(.*) \(([\d.]+) mm\)$/.exec(got || ''); return !!m && m[1] === exp.pre && Math.abs(+m[2] - exp.mm) <= MM_TOL;
 }
-const showVal = (v) => (typeof v === 'string' ? v : `${v.pre} · ${v.mm.toFixed(2)} mm`);
+const showVal = (v) => (typeof v === 'string' ? v : `${v.pre} (${v.mm.toFixed(2)} mm)`);
 function diffCards(o, g) {   // '' when the page matches the oracle
   if (o.hidden) return g.hidden ? '' : 'results are showing while the code box is empty';
   if (g.hidden) return 'results are hidden although the code box has text';
@@ -403,7 +411,7 @@ function checkState() {
   const so = A.sizeOptions(BS.shape, BS.rad).map((x) => x.code), ro = A.radiusOptions(BS.shape).map((x) => x.code), opts = (id) => $$('option', $('#' + id)).map((x) => x.value);
   expect('the size list matches the shape', JSON.stringify(opts('build-size')) === JSON.stringify(so) && so.includes(BS.size), `Size list ${opts('build-size').join(',')} for shape ${BS.shape}/${BS.rad}, chosen ${BS.size}`, 'state');
   expect('the radius list matches the shape', JSON.stringify(opts('build-radius')) === JSON.stringify(ro) && ro.includes(BS.rad), `Radius list ${opts('build-radius').join(',')} for shape ${BS.shape}, chosen ${BS.rad}`, 'state');
-  const dsc = { shape: BS.shape && D.shape[BS.shape] && (D.shape[BS.shape].angle === '—' ? 'Round — no point angle' : `Point angle: ${D.shape[BS.shape].angle}`), relief: D.relief[BS.relief] && D.relief[BS.relief].note, tolerance: D.tolerance[BS.tolerance] && `I.C. tolerance ${D.tolerance[BS.tolerance].ic} · Thickness tolerance ${D.tolerance[BS.tolerance].th}` };
+  const dsc = { shape: BS.shape && D.shape[BS.shape] && (D.shape[BS.shape].angle === '—' ? 'Round — no point angle' : `Point angle: ${D.shape[BS.shape].angle}`), relief: D.relief[BS.relief] && D.relief[BS.relief].note, tolerance: D.tolerance[BS.tolerance] && `I.C. tolerance ${D.tolerance[BS.tolerance].ic} · Thickness tolerance ${D.tolerance[BS.tolerance].th} · Corner position ${D.tolerance[BS.tolerance].m}` };
   ['shape', 'relief', 'tolerance'].forEach((k) => expect('builder notes describe the chosen option', $('#desc-' + k).textContent === dsc[k], `The note under ${k} says "${$('#desc-' + k).textContent}", expected "${dsc[k]}"`, 'state'));
   // 5. units and reference tables
   const unit = A.getUnit(), ub = $('#unit-toggle-btn').textContent;
@@ -422,7 +430,7 @@ function checkTables(unit) {
   same('table-size', IC.map((ic, i) => [fmt(ic.mm, ic.inch), ic.ansi, ...['C', 'D', 'S', 'T', 'W'].map((s) => SZ[s][i])]), 'size');
   same('table-shape', Object.entries(D.shape).map(([k, v]) => [k, v.desc, v.angle]), 'shape');
   same('table-relief', Object.entries(D.relief).map(([k, v]) => [k, v.desc, v.note]), 'relief');
-  same('table-tolerance', Object.entries(D.tolerance).map(([k, v]) => [k, v.ic, v.th, v.desc]), 'tolerance');
+  same('table-tolerance', Object.entries(D.tolerance).map(([k, v]) => [k, v.ic, v.th, v.m]), 'tolerance');
   same('table-type', Object.entries(D.hole).map(([k, v]) => [k, v.desc]), 'insert type');
   same('table-edge', Object.entries(D.edge).map(([k, v]) => [k, v.desc]), 'edge condition');
   same('table-hand', Object.entries(D.hand).map(([k, v]) => [k, v.desc]), 'hand');
@@ -440,7 +448,7 @@ function staticAudit() {
   Object.entries({ N: 0, A: 3, B: 5, C: 7, D: 15, E: 20, F: 25, G: 30, P: 11 }).forEach(([l, deg]) => ok(D.relief[l] && D.relief[l].desc.startsWith(`${deg}°`), `Relief angle ${l} should be ${deg}° but the table says "${D.relief[l] && D.relief[l].desc}"`));
   Object.entries({ R: /Right/, L: /Left/, N: /Neutral/ }).forEach(([l, re]) => ok(D.hand[l] && re.test(D.hand[l].desc), `Hand ${l}: description "${D.hand[l] && D.hand[l].desc}" does not match`));
   ['shape', 'relief', 'tolerance', 'hole', 'edge', 'hand'].forEach((tb) => { const seen = new Map(); Object.entries(D[tb]).forEach(([k, v]) => { ok(/^[A-Z]$/.test(k), `${tb} key "${k}" is not a single capital letter`); if (!check('every letter has its own description', !seen.has(v.desc))) find('data', 'info', `${tb}: letters ${seen.get(v.desc)} and ${k} share the description "${v.desc}", so the decoder cannot tell them apart in words`, { where: tb + v.desc, thumb: false }); seen.set(v.desc, k); }); });
-  Object.entries(D.tolerance).forEach(([k, v]) => ok(/^±\d/.test(v.ic) && /^±\d/.test(v.th), `Tolerance ${k} has odd values: ${v.ic} / ${v.th}`));
+  Object.entries(D.tolerance).forEach(([k, v]) => ok((/^±\d/.test(v.ic) || /ANSI only/.test(v.ic)) && (/^±\d/.test(v.th) || /ANSI only/.test(v.th)), `Tolerance ${k} has odd values: ${v.ic} / ${v.th}`));
   feature('data audits');
 }
 function leakCheck() {
@@ -576,7 +584,7 @@ const MACROS = {
     const by = cardMap(readDecoder()), sh = D.shape[BS.shape], t = TH.find((x) => x.iso === BS.thick), r = RAD.find((x) => x.iso === BS.rad);
     expect('the breakdown names the chosen shape, relief, tolerance and type', by.Shape === `${sh.desc} (${sh.angle})` && by.Relief === `${D.relief[BS.relief].desc} — ${D.relief[BS.relief].note}` && by.Tolerance && by.Tolerance.startsWith(D.tolerance[BS.tolerance].desc) && by.Type === D.hole[BS.hole].desc, `Builder chose ${code} but the breakdown says Shape "${by.Shape}", Relief "${by.Relief}", Type "${by.Type}"`);
     expect('the breakdown names the chosen edge and hand', by['Edge Condition'] === D.edge[BS.edge].desc && by['Cutting Hand'] === D.hand[BS.hand].desc, `Builder chose edge ${BS.edge} and hand ${BS.hand} but the breakdown says "${by['Edge Condition']}" / "${by['Cutting Hand']}"`);
-    expect('the breakdown shows the chosen thickness and radius', by.Thickness && by.Thickness.startsWith(t.mm.toFixed(2)) && (r.mm === null ? by['Nose Radius'] === 'None (round insert)' : r.mm === 0 ? /^Sharp/.test(by['Nose Radius']) : by['Nose Radius'].startsWith(r.mm.toFixed(1))), `Builder chose thickness ${BS.thick} and radius ${BS.rad} but the breakdown says "${by.Thickness}" / "${by['Nose Radius']}"`);
+    expect('the breakdown shows the chosen thickness and radius', by.Thickness && by.Thickness.startsWith(fracOf(t.inch).toFixed(3) + '"') && (r.mm === null ? by['Nose Radius'] === 'None (round insert)' : r.mm === 0 ? /^Sharp/.test(by['Nose Radius']) : by['Nose Radius'].startsWith(fracOf(r.inch).toFixed(3) + '"')), `Builder chose thickness ${BS.thick} and radius ${BS.rad} but the breakdown says "${by.Thickness}" / "${by['Nose Radius']}"`);
     feature('builder codes opened in the decoder');
   },
   async 'shape sweep'() {
